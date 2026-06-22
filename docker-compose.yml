@@ -1,0 +1,53 @@
+# 3 shards + 1 gateway. Each shard loads ONLY its own partition file (mounted
+# read-only from ./data). The gateway routes by consistent hashing.
+#
+#   Run the partitioner first:   python3 loader/partition.py
+#   Then:                        docker compose up --build
+#   Gateway is on http://localhost:8000
+
+services:
+  shard0:
+    build: .
+    command: uvicorn shard.main:app --host 0.0.0.0 --port 9000
+    environment:
+      NODE_NAME: shard-0
+      SHARD_FILE: /data/shard_0.csv
+    volumes:
+      - ./data:/data:ro          # base dataset (read-only)
+      - ./state:/state           # persisted counts + trending (read-write)
+
+  shard1:
+    build: .
+    command: uvicorn shard.main:app --host 0.0.0.0 --port 9000
+    environment:
+      NODE_NAME: shard-1
+      SHARD_FILE: /data/shard_1.csv
+    volumes:
+      - ./data:/data:ro          # base dataset (read-only)
+      - ./state:/state           # persisted counts + trending (read-write)
+
+  shard2:
+    build: .
+    command: uvicorn shard.main:app --host 0.0.0.0 --port 9000
+    environment:
+      NODE_NAME: shard-2
+      SHARD_FILE: /data/shard_2.csv
+    volumes:
+      - ./data:/data:ro          # base dataset (read-only)
+      - ./state:/state           # persisted counts + trending (read-write)
+
+  gateway:
+    build: .
+    command: uvicorn gateway.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      SHARD_NODES: shard-0,shard-1,shard-2
+      # node-id -> internal docker URL (service name = hostname)
+      SHARD_URL_MAP: shard-0=http://shard0:9000,shard-1=http://shard1:9000,shard-2=http://shard2:9000
+    volumes:
+      - ./frontend:/app/frontend:ro      # served as the UI + /docs page
+    depends_on:
+      - shard0
+      - shard1
+      - shard2

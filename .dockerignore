@@ -1,0 +1,7 @@
+data/
+*.csv
+frontend/
+*.md
+__pycache__/
+*.pyc
+.git/

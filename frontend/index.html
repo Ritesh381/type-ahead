@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Search Typeahead</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>🔎 Search Typeahead</h1>
+    <nav><a href="/docs">Architecture &amp; Docs →</a></nav>
+  </header>
+
+  <main class="container">
+    <section class="search-wrap">
+      <div class="search-box">
+        <input id="q" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Type a product… (suggestions appear after 3 letters)"
+               aria-label="Search products" />
+        <button id="go">Search</button>
+      </div>
+
+      <div id="meta" class="meta" hidden></div>
+      <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+      <div id="hint" class="hint">Try: <code>iph</code>, <code>lap</code>,
+        <code>cof</code>, <code>head</code>. Use ↑ ↓ to navigate, Enter to search.</div>
+    </section>
+
+    <section id="result" class="result" hidden></section>
+
+    <section class="trending">
+      <h2>🔥 Trending now</h2>
+      <p class="muted">Updates as searches come in (recency-aware ranking).</p>
+      <div id="trending" class="chips"><span class="muted">No searches yet.</span></div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Distributed across 3 shards · consistent hashing · batched writes ·
+    <a href="/docs">how it works</a>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

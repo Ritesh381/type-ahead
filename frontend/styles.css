@@ -1,0 +1,98 @@
+:root {
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a;
+  --text: #e6e8ec; --muted: #9aa3b2; --accent: #ff9900; --accent2: #4f8cff;
+  --hit: #3fb950; --miss: #d29922;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--accent2); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { background: var(--panel2); padding: 1px 6px; border-radius: 4px; color: var(--accent); }
+.muted { color: var(--muted); }
+
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.topbar h1 { font-size: 18px; margin: 0; }
+.container { max-width: 860px; margin: 0 auto; padding: 26px 18px 60px; }
+
+.search-wrap { position: relative; }
+.search-box { display: flex; gap: 8px; }
+#q {
+  flex: 1; padding: 13px 15px; font-size: 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+}
+#q:focus { outline: none; border-color: var(--accent2); }
+#go {
+  padding: 0 20px; border: none; border-radius: 10px; cursor: pointer;
+  background: var(--accent); color: #1a1205; font-weight: 700; font-size: 15px;
+}
+#go:hover { filter: brightness(1.08); }
+
+.meta {
+  margin-top: 8px; font-size: 12.5px; color: var(--muted);
+  display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+}
+.badge { padding: 2px 8px; border-radius: 20px; background: var(--panel2); border: 1px solid var(--line); }
+.badge.hit { color: var(--hit); border-color: var(--hit); }
+.badge.miss { color: var(--miss); border-color: var(--miss); }
+
+.suggestions {
+  list-style: none; margin: 8px 0 0; padding: 6px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--panel); max-height: 460px; overflow-y: auto;
+}
+.card {
+  display: flex; gap: 12px; padding: 10px; border-radius: 9px; cursor: pointer;
+  align-items: center;
+}
+.card:hover, .card.active { background: var(--panel2); }
+.card img {
+  width: 54px; height: 54px; object-fit: contain; background: #fff;
+  border-radius: 6px; flex: none;
+}
+.card .body { min-width: 0; flex: 1; }
+.card .title {
+  font-size: 13.5px; margin: 0 0 3px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+.card .sub { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+.card .price { color: var(--accent); font-weight: 700; }
+.card .stars { color: var(--accent); }
+.card .cat { background: var(--panel); border: 1px solid var(--line); padding: 0 7px; border-radius: 12px; }
+.card .count {
+  margin-left: auto; flex: none; text-align: right; padding-left: 10px;
+  display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1;
+}
+.card .count .cn { font-size: 17px; font-weight: 800; color: var(--accent); }
+.card .count .cl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+
+.hint { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.empty, .error { padding: 14px; color: var(--muted); }
+.error { color: #ff7b72; }
+.spinner { padding: 14px; color: var(--muted); }
+
+.result {
+  margin-top: 22px; padding: 14px 16px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--panel);
+}
+.result .resp { color: var(--hit); font-weight: 700; }
+
+.trending { margin-top: 30px; }
+.trending h2 { font-size: 16px; margin-bottom: 4px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.chip {
+  padding: 7px 12px; border-radius: 20px; background: var(--panel2);
+  border: 1px solid var(--line); cursor: pointer; font-size: 13px;
+  max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chip:hover { border-color: var(--accent); }
+.chip .heat { color: var(--accent); font-size: 11px; margin-left: 6px; }
+
+.foot {
+  text-align: center; color: var(--muted); font-size: 12.5px;
+  padding: 20px; border-top: 1px solid var(--line);
+}

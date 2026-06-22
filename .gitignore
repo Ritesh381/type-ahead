@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# Raw dataset — download separately (see REPORT.md §2), too large for git
+amazon_products.csv
+amazon_categories.csv
+
+# Generated per-shard partitions — recreate with: python3 loader/partition.py
+data/*
+!data/.gitkeep
+
+# Persisted runtime state (counts + trending + inserts) — regenerated at runtime
+state/*
+!state/.gitkeep
+
+# Perf output — regenerate with: python3 scripts/perf.py
+PERFORMANCE.json

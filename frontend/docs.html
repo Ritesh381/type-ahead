@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Typeahead — Architecture &amp; Docs</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .doc { max-width: 920px; margin: 0 auto; padding: 26px 20px 80px; }
+    .doc h2 { margin-top: 40px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+    .doc h3 { margin-top: 26px; color: var(--accent); }
+    .doc p, .doc li { color: #c9cfdb; }
+    pre {
+      background: #0b0d12; border: 1px solid var(--line); border-radius: 10px;
+      padding: 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; color: #cfe3ff;
+    }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+    th { background: var(--panel2); }
+    .kpi { display: flex; gap: 14px; flex-wrap: wrap; margin: 14px 0; }
+    .kpi .box { flex: 1; min-width: 150px; background: var(--panel); border: 1px solid var(--line);
+                border-radius: 12px; padding: 14px 16px; }
+    .kpi .n { font-size: 26px; font-weight: 800; color: var(--accent); }
+    .kpi .l { font-size: 12.5px; color: var(--muted); }
+    .note { background: var(--panel2); border-left: 3px solid var(--accent2); padding: 10px 14px;
+            border-radius: 6px; margin: 12px 0; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1>📐 Architecture &amp; Docs</h1>
+    <nav><a href="/">← Back to search</a></nav>
+  </header>
+
+  <main class="doc">
+    <h2>1. What this is</h2>
+    <p>A distributed search-typeahead system built on the Amazon Products dataset
+    (~1.43M products, 248 categories). As you type, it returns the top-10
+    matching products ranked by popularity, served from a distributed cache with
+    low latency; search submissions update counts via batched writes; trending
+    uses recency-aware ranking.</p>
+
+    <div class="kpi">
+      <div class="box"><div class="n">1.43M</div><div class="l">products indexed (in RAM)</div></div>
+      <div class="box"><div class="n">3 + 1</div><div class="l">shard containers + gateway</div></div>
+      <div class="box"><div class="n">25 ms</div><div class="l">p95 /suggest latency</div></div>
+      <div class="box"><div class="n">98.8%</div><div class="l">cache hit rate</div></div>
+      <div class="box"><div class="n">500×</div><div class="l">DB write reduction (batching)</div></div>
+    </div>
+
+    <h2>2. Topology</h2>
+    <pre>
+                         host:8000
+                    ┌─────────────────────┐
+   browser ───────▶ │      GATEWAY        │  serves UI + /docs
+   (debounced       │     (FastAPI)       │  holds the consistent-hash RING
+    /suggest,       │                     │  routes by bucket = q[:3]
+    /search)        └───┬────────┬────────┘  fans out /trending + /stats
+                        │        │        │  (key-based router, NOT round-robin)
+            ┌───────────┘        │        └───────────┐
+            ▼                    ▼                     ▼
+      ┌───────────┐        ┌───────────┐        ┌───────────┐
+      │  shard-0  │        │  shard-1  │        │  shard-2  │
+      │  FastAPI  │        │  FastAPI  │        │  FastAPI  │
+      │           │        │           │        │           │
+      │ • product index (buckets sorted by effective count, in RAM)       │
+      │ • TTL suggestion cache  (distributed cache lives HERE)            │
+      │ • write buffer + background batch-flusher                         │
+      │ • recency tracker (trending)                                      │
+      │ • persists counts/trending/inserts → state/<node>.json (HDD)      │
+      └───────────┘        └───────────┘        └───────────┘
+      432,825 products      514,624 products      478,874 products
+    </pre>
+    <div class="note">The gateway is a <b>content-based router</b>, not a load
+    balancer. A query must reach the one shard that <i>owns</i> its data;
+    round-robin would miss. Routing key = first 3 normalized characters.</div>
+
+    <h2>3. Data model</h2>
+    <p>From each Amazon product row we derive:</p>
+    <table>
+      <tr><th>Field</th><th>Source</th><th>Use</th></tr>
+      <tr><td>query</td><td><code>title</code></td><td>the suggestable text</td></tr>
+      <tr><td>count</td><td><code>boughtInLastMonth</code>, replaced with a random 0–1000 for a livelier demo ranking (see <code>scripts/randomize_counts.py</code>)</td><td>popularity / ranking</td></tr>
+      <tr><td>bucket</td><td><code>normalize(title)[:3]</code></td><td>shard + cache key</td></tr>
+      <tr><td>img, price, stars, reviews, category, asin</td><td>product columns</td><td>product card display</td></tr>
+    </table>
+    <p>A search for a query that <b>isn't</b> in the dataset is <b>inserted</b> as a
+    lightweight record on the next flush, so it becomes suggestable too (and is
+    persisted).</p>
+    <p>Each shard stores its products as immutable <b>tuples</b> grouped into
+    buckets and pre-sorted by count. We deliberately chose this over a character
+    Trie: a Trie over 1.4M long titles would cost several GB in Python, whereas a
+    bucketed pre-sorted list gives O(1) bucket lookup + an early-terminating scan
+    and maps exactly onto the 3-char key.</p>
+
+    <h2>4. Consistent hashing</h2>
+    <p>Both the partitioner and the gateway import the <b>same</b>
+    <code>HashRing</code>, so they agree on which node owns each bucket.</p>
+    <ul>
+      <li>Each node is placed on the ring at <b>150 virtual nodes</b> (md5-hashed
+      positions) so load spreads evenly.</li>
+      <li>To find a key's owner: hash the key, binary-search clockwise to the next
+      vnode position (wrapping at the end).</li>
+      <li><b>Why not <code>hash % 3</code>?</b> Modulo remaps almost every key when
+      the node count changes. The ring moves only ~1/N of keys when a shard is
+      added or removed.</li>
+    </ul>
+    <p>Measured bucket distribution over 46,656 sampled prefixes:
+    <b>shard-0 29.6% · shard-1 34.6% · shard-2 35.8%</b> (tighten further by
+    raising vnode count). Live proof: <a href="/ring/balance">/ring/balance</a>.</p>
+
+    <h2>5. Read path — <code>GET /suggest?q=…</code></h2>
+    <pre>
+q = "iphone"
+  gateway:  bucket = "iph"  →  ring.get("iph") = shard-0  →  forward
+  shard-0:  cache.get("iphone")?
+              HIT  → return cached list            (≈ most requests)
+              MISS → store.suggest("iphone")        (scan pre-sorted bucket)
+                     cache.set("iphone", result, TTL=60s)
+                     return
+    </pre>
+    <p>The UI only calls <code>/suggest</code> after <b>3 characters</b>, so the
+    first 3 chars always fully determine the shard → <b>no scatter-gather</b>.
+    The UI also <b>debounces</b> (220 ms) so it doesn't fire per keystroke.</p>
+
+    <h2>6. Distributed cache</h2>
+    <p>The cache is spread across the 3 shard containers; the ring decides which
+    shard's cache owns a prefix, so routing and caching share one mechanism.</p>
+    <ul>
+      <li><b>Key</b> = full normalized query; <b>value</b> = suggestion list.</li>
+      <li><b>TTL</b> (60 s) lazily expires entries so stale rankings don't persist.</li>
+      <li><b>Invalidation</b>: after a batch flush changes counts, the flusher
+      deletes cache entries for the affected buckets.</li>
+    </ul>
+    <p>Inspect routing + hit/miss: <a href="/cache/debug?prefix=iphone">/cache/debug?prefix=iphone</a>.</p>
+
+    <h2>7. Write path &amp; batch writes — <code>POST /search</code></h2>
+    <pre>
+POST /search {query}
+  gateway → owning shard → /local/search
+  shard:  buffer.add(norm)        # aggregate duplicates in memory, O(1)
+          recency.record(norm)    # immediate trending signal
+          return {"message": "Searched"}
+
+background flusher (every 5s OR 500 distinct items):
+  deltas  = buffer.drain()                 # aggregated {norm: (count, original)}
+  touched = store.apply_writes(deltas)     # bump existing OR insert new, in ONE batch
+  cache.invalidate_buckets(touched)        # keep suggestions correct
+  save_state(...)                          # persist counts + trending + inserts
+    </pre>
+    <p>For each flushed query: an <b>existing</b> one gets a <code>bumps</code>
+    increment; a <b>new</b> one is <b>inserted</b> as a record. The flusher then
+    <b>re-sorts the touched buckets by effective count</b>, so even <i>basic</i>
+    ranking reflects the updated counts. Measured: <b>1000 searches → 2 store
+    writes (500× reduction)</b>; counts are therefore <i>eventually</i> consistent
+    (after a flush + cache refresh) — an intentional typeahead trade-off.</p>
+
+    <h2>8. Data storage: what's on disk (HDD) vs in RAM</h2>
+    <p>No external database — storage is split between disk (durability) and RAM
+    (the hot working set). <b>effective_count = base (CSV) + bumps (state file)</b>.</p>
+    <table>
+      <tr><th>Data</th><th>Where</th><th>Persisted?</th><th>Lost on crash?</th></tr>
+      <tr><td>Base dataset (1.43M products)</td><td>HDD CSV <code>data/shard_*.csv</code> (read-only) → RAM at startup</td><td>Yes (the file)</td><td>No</td></tr>
+      <tr><td>Product index (buckets)</td><td>RAM</td><td>No — rebuilt from CSV</td><td>No</td></tr>
+      <tr><td>Count increments (<code>bumps</code>)</td><td>RAM + HDD <code>state/&lt;node&gt;.json</code></td><td><b>Yes</b></td><td>≤ flush window</td></tr>
+      <tr><td>Inserted queries</td><td>RAM + HDD state file</td><td><b>Yes</b></td><td>≤ flush window</td></tr>
+      <tr><td>Trending (<code>recency</code>)</td><td>RAM + HDD state file</td><td><b>Yes</b></td><td>≤ flush window</td></tr>
+      <tr><td>Suggestion cache</td><td>RAM only</td><td>No (speed-up; repopulates)</td><td>No</td></tr>
+      <tr><td>Write buffer (pending)</td><td>RAM only, transient</td><td>No</td><td>Yes</td></tr>
+    </table>
+    <p>Persistence is an <b>atomic</b> write (tmp file → <code>os.replace</code>) on
+    every flush and on shutdown, restored on startup. We persist only the small,
+    changing set (searched/inserted queries), never the immutable 100&nbsp;MB CSV.</p>
+    <div class="note"><b>Failure trade-off:</b> only the unflushed buffer (≤5s) is
+    at risk if a shard crashes; flushed counts are already on disk. Close the
+    window with a per-search write-ahead log or a durable queue (Kafka).</div>
+
+    <h2>9. Trending (recency-aware ranking)</h2>
+    <p>Basic ranking is all-time count. The enhanced ranking blends in recent
+    activity so currently-hot items rise:</p>
+    <pre>
+score = effective_count + RECENCY_WEIGHT × decayed_recent_score
+decayed_recent_score = stored × 0.5 ^ ((now − last_seen) / HALF_LIFE)
+    </pre>
+    <ul>
+      <li><b>Tracked</b> per searched query (a small map — not all 1.4M products).</li>
+      <li><b>Avoids permanent over-ranking</b> via exponential decay: a spike loses
+      half its weight every half-life and falls back down on its own.</li>
+      <li><b>Cache correctness</b>: trending results aren't cached (they change with
+      time); basic results are.</li>
+    </ul>
+    <p>Live: <a href="/trending">/trending</a>. Enhanced suggest: append
+    <code>&amp;mode=trending</code> to <code>/suggest</code>.</p>
+
+    <h2>10. API reference</h2>
+    <table>
+      <tr><th>Endpoint</th><th>Purpose</th></tr>
+      <tr><td><code>GET /suggest?q=&amp;limit=&amp;mode=</code></td><td>Top-10 prefix suggestions (mode=basic|trending).</td></tr>
+      <tr><td><code>POST /search {query}</code></td><td>Records the search (buffered), returns <code>{"message":"Searched"}</code>.</td></tr>
+      <tr><td><code>GET /trending?n=</code></td><td>Globally merged recency-ranked queries.</td></tr>
+      <tr><td><code>GET /cache/debug?prefix=</code></td><td>Owning node + cache hit/miss for a prefix.</td></tr>
+      <tr><td><code>GET /ring/balance</code></td><td>Consistent-hash distribution across shards.</td></tr>
+      <tr><td><code>GET /stats</code></td><td>Per-shard cache + buffer metrics.</td></tr>
+      <tr><td><code>GET /health</code></td><td>Cluster health.</td></tr>
+    </table>
+
+    <h2>11. Performance report</h2>
+    <table>
+      <tr><th>Metric</th><th>Result</th><th>How measured</th></tr>
+      <tr><td>/suggest latency</td><td>p50 12 ms · p95 25 ms · p99 36 ms</td><td>3000 calls, 12 concurrent (incl. gateway→shard hop)</td></tr>
+      <tr><td>Cache hit rate</td><td>98.8%</td><td>delta hits/misses over the run</td></tr>
+      <tr><td>Write reduction</td><td>500× (1000 → 2 writes)</td><td>buffer aggregation + batch flush</td></tr>
+      <tr><td>Shard balance</td><td>29.6 / 34.6 / 35.8 %</td><td>46,656 sampled buckets</td></tr>
+    </table>
+    <p class="muted">Reproduce: <code>python3 scripts/perf.py</code>.</p>
+
+    <h2>12. Key design decisions</h2>
+    <table>
+      <tr><th>Decision</th><th>Why</th></tr>
+      <tr><td>Shard by 3-char prefix bucket</td><td>Query locality (one shard per prefix), no scatter-gather thanks to the ≥3-char rule.</td></tr>
+      <tr><td>Not <code>category_id</code> as shard key</td><td>Category isn't in the query → every suggest would fan out to all shards; categories are also power-law skewed.</td></tr>
+      <tr><td>Bucketed sorted list, not a Trie</td><td>A char-Trie over 1.4M long titles costs GBs in Python.</td></tr>
+      <tr><td>Cache on the shards</td><td>One consistent-hashing mechanism for both data and cache.</td></tr>
+      <tr><td>Writable counts in a <code>bumps</code> overlay + re-sort on flush</td><td>O(1) batched updates without mutating 1.4M tuples; basic ranking still reflects new counts.</td></tr>
+      <tr><td>Insert new queries on flush</td><td>A searched term not in the dataset becomes suggestable (assignment requires insert-if-missing).</td></tr>
+      <tr><td>Atomic JSON snapshot per shard</td><td>Counts/trending/inserts survive restarts without rewriting the 100&nbsp;MB CSV.</td></tr>
+      <tr><td>Exponential decay for trending</td><td>Short-lived spikes fade automatically; nothing is pinned forever.</td></tr>
+    </table>
+  </main>
+
+  <footer class="foot"><a href="/">← Back to search</a></footer>
+</body>
+</html>
